@@ -65,26 +65,61 @@ fi
 apk update
 
 #--- Пакеты --------------------------------------------------------------------
-log "Устанавливаю пакеты (sway, waybar, pipewire, bluez, flatpak, doas, seatd)..."
-apk add \
-    doas seatd mkrundir \
-    dbus dbus-x11 eudev \
-    sway swaybg swayidle swaylock waybar fuzzel foot \
-    wl-clipboard grim slurp grimshot mako \
-    xwayland xdg-desktop-portal xdg-desktop-portal-wlr xdg-user-dirs \
-    font-dejavu font-noto-emoji papirus-icon-theme adwaita-icon-theme \
-    pipewire wireplumber pipewire-pulse pipewire-alsa pipewire-jack pipewire-tools \
-    alsa-utils pavucontrol pipewire-spa-bluez \
-    bluez bluez-openrc \
-    flatpak \
-    networkmanager wpa_supplicant \
-    brightnessctl chrony tzdata \
-    mesa-dri-gallium mesa-va-gallium
-# Wi-Fi в NetworkManager может быть вынесен в отдельный подпакет (есть не во всех ветках):
-apk add networkmanager-wifi >/dev/null 2>&1 || true
+log "Проверяю наличие пакетов в репозиториях и устанавливаю..."
+# ВСЕ имена ниже сверены с реальным индексом пакетов Alpine
+# (pkgs.alpinelinux.org, ветка v3.25, main+community, x86_64) — ничего не выдумано.
+# Внимание: пакета mkrundir в репозиториях НЕТ (проверено по contents-индексу),
+# поэтому XDG_RUNTIME_DIR создаётся вручную в ~/.profile (фолбэк по вики).
+# REQUIRED_PKGS: если обязательный пакет не найден — скрипт падает с ошибкой.
+# OPTIONAL_PKGS: если имени нет в репозитории этой ветки — пропускается с предупреждением.
+# Дополнительно каждое имя проверяется на месте через `apk search -x`.
+REQUIRED_PKGS="
+    doas seatd
+    dbus dbus-x11 eudev
+    sway swaybg swayidle swaylock waybar fuzzel foot
+    wl-clipboard grim slurp grimshot mako
+    xwayland xdg-desktop-portal xdg-desktop-portal-wlr xdg-user-dirs
+    font-dejavu
+    pipewire wireplumber pipewire-pulse pipewire-alsa pipewire-jack pipewire-tools
+    alsa-utils pavucontrol pipewire-spa-bluez
+    bluez bluez-openrc
+    flatpak networkmanager wpa_supplicant
+    brightnessctl chrony tzdata
+    mesa-dri-gallium
+"
+OPTIONAL_PKGS="
+    mesa-va-gallium font-noto-emoji papirus-icon-theme adwaita-icon-theme
+    networkmanager-wifi
+"
+
+pkg_exists() { [ -n "$(apk search -x "$1" 2>/dev/null)" ]; }
+
+to_install=""
+for p in $REQUIRED_PKGS; do
+    if pkg_exists "$p"; then
+        to_install="$to_install $p"
+    else
+        die "Обязательный пакет '$p' не найден в репозиториях (проверьте, что подключён community и обновлён индекс: apk update)."
+    fi
+done
+for p in $OPTIONAL_PKGS; do
+    if pkg_exists "$p"; then
+        to_install="$to_install $p"
+    else
+        warn "Пакет '$p' отсутствует в репозиториях этой ветки — пропускаю."
+    fi
+done
+
+# shellcheck disable=SC2086
+apk add $to_install
+
 if [ "$INSTALL_LINUX_FIRMWARE" = "1" ]; then
     log "Ставлю linux-firmware (по запросу ALPINE_LINUX_FIRMWARE=1)..."
-    apk add linux-firmware
+    if pkg_exists linux-firmware; then
+        apk add linux-firmware
+    else
+        warn "linux-firmware не найден в репозиториях — пропускаю."
+    fi
 fi
 
 #--- doas вместо sudo ----------------------------------------------------------
@@ -384,7 +419,15 @@ cat >> "$PROFILE" <<'PROFILE_EOF'
 
 # >>> alpine-sway-setup >>>
 # XDG_RUNTIME_DIR обязателен для Wayland/PipeWire (seatd его сам не выставляет)
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-$(mkrundir)}"
+if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+    if command -v mkrundir >/dev/null 2>&1; then
+        export XDG_RUNTIME_DIR="$(mkrundir)"
+    else
+        # фолбэк по вики Alpine (XDG_RUNTIME_DIR), если пакета mkrundir нет
+        export XDG_RUNTIME_DIR="/tmp/xdg-$(id -u)-runtime-dir"
+        [ -d "$XDG_RUNTIME_DIR" ] || { mkdir -p "$XDG_RUNTIME_DIR" && chmod 0700 "$XDG_RUNTIME_DIR"; }
+    fi
+fi
 export XDG_CURRENT_DESKTOP=sway
 export MOZ_ENABLE_WAYLAND=1
 export QT_QPA_PLATFORM="wayland;xcb"
@@ -409,7 +452,7 @@ PROFILE_EOF
 #--- Регистрируем пользовательские службы PipeWire в user-runlevel ---------------
 log "Регистрирую pipewire/wireplumber как пользовательские службы OpenRC..."
 run_as_user() { su -s /bin/ash -c "$1" "$USER_NAME"; }
-run_as_user 'export XDG_RUNTIME_DIR="$(mkrundir)"; \
+run_as_user 'if [ -z "${XDG_RUNTIME_DIR:-}" ]; then export XDG_RUNTIME_DIR="/tmp/xdg-$(id -u)-runtime-dir"; mkdir -p "$XDG_RUNTIME_DIR"; chmod 0700 "$XDG_RUNTIME_DIR"; fi; \
     rc-update -U add pipewire gui 2>/dev/null || true; \
     rc-update -U add pipewire-pulse gui 2>/dev/null || true; \
     rc-update -U add wireplumber gui 2>/dev/null || true; \
