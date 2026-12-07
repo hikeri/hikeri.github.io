@@ -79,7 +79,7 @@ apk add \
     flatpak \
     networkmanager wpa_supplicant \
     brightnessctl chrony tzdata \
-    mesa-dri-gallium mesa-vaapi
+    mesa-dri-gallium mesa-va-gallium
 # Wi-Fi в NetworkManager может быть вынесен в отдельный подпакет (есть не во всех ветках):
 apk add networkmanager-wifi >/dev/null 2>&1 || true
 if [ "$INSTALL_LINUX_FIRMWARE" = "1" ]; then
