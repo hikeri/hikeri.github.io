@@ -6,7 +6,9 @@
 #
 # Запуск (от root):
 #   ./setup-alpine-sway.sh [имя_пользователя]
-# Если имя не указано, берётся первый обычный пользователь (uid >= 1000).
+# Если имя не указано, берётся первый обычный пользователь (uid >= 1000),
+# а если таких нет, скрипт спросит имя и создаст нового пользователя
+# (с паролем) вместе с его домашним каталогом.
 #
 # Необязательные переменные окружения:
 #   XKB_LAYOUT="us,ru"            раскладка клавиатуры
@@ -49,9 +51,36 @@ add_svc() {
 
 if [ -z "$TARGET_USER" ]; then
     TARGET_USER=$(awk -F: '$3 >= 1000 && $3 < 65534 && $7 !~ /(false|nologin)/ {print $1; exit}' /etc/passwd) || true
+    if [ -z "$TARGET_USER" ]; then
+        printf 'Обычные пользователи не найдены. Введите имя нового пользователя: '
+        read -r TARGET_USER
+    fi
 fi
-[ -n "$TARGET_USER" ] || die "укажите пользователя: $0 <имя_пользователя>"
-id -u "$TARGET_USER" >/dev/null 2>&1 || die "пользователь $TARGET_USER не существует"
+[ -n "$TARGET_USER" ] || die "имя пользователя не задано: $0 <имя_пользователя>"
+case "$TARGET_USER" in
+    ''|*[!a-z_0-9-]*) die "недопустимое имя пользователя: $TARGET_USER" ;;
+esac
+
+if id -u "$TARGET_USER" >/dev/null 2>&1; then
+    USER_EXISTS=1
+else
+    USER_EXISTS=0
+fi
+
+# --------------------------------------------- 0. создание пользователя ----
+if [ "$USER_EXISTS" = "0" ]; then
+    step "0. Создание пользователя $TARGET_USER"
+    # -D: без пароля (зададим его ниже), домашний каталог создаётся автоматически
+    adduser -D "$TARGET_USER"
+    # adduser -D оставляет пароль заблокированным, задаём его явно
+    if [ -t 0 ]; then
+        passwd "$TARGET_USER"
+    else
+        warn "неинтерактивный запуск: задайте пароль позже командой passwd $TARGET_USER"
+    fi
+    ok "пользователь $TARGET_USER создан"
+fi
+
 USER_HOME=$(awk -F: -v u="$TARGET_USER" '$1 == u {print $6; exit}' /etc/passwd)
 [ -n "$USER_HOME" ] && [ -d "$USER_HOME" ] || die "не удалось определить домашний каталог $TARGET_USER"
 
@@ -67,8 +96,8 @@ apk upgrade
 ok "репозитории готовы"
 
 # --------------------------------------------------- 2. базовая система -----
-step "2. Базовые компоненты: D-Bus, eudev, seatd (seat-менеджер вместо logind)"
-apk add dbus seatd
+step "2. Базовые компоненты: D-Bus, eudev, seatd, doas"
+apk add dbus seatd doas
 if command -v setup-devd >/dev/null 2>&1; then
     setup-devd udev   # ставит eudev и включает udev-сервисы в sysinit
 else
@@ -78,7 +107,7 @@ else
 fi
 add_svc dbus
 add_svc seatd
-ok "D-Bus, eudev, seatd установлены"
+ok "D-Bus, eudev, seatd, doas установлены"
 
 # --------------------------------------------------- 3. графика -------------
 step "3. Графика: Mesa, прошивки"
@@ -95,7 +124,7 @@ apk add sway swaylock swayidle swaybg xwayland \
     grim slurp wl-clipboard brightnessctl \
     font-dejavu font-awesome \
     xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk \
-    polkit polkit-gnome doas
+    polkit polkit-gnome
 ok "sway и комплектующие установлены"
 
 # --------------------------------------------------- 5. pipewire ------------
@@ -187,7 +216,7 @@ EOF
 ok "правило polkit установлено"
 
 # --------------------------------------------------- 13. doas --------------
-step "13. doas для группы wheel"
+step "13. doas: конфигурация для группы wheel (установлен на шаге 2)"
 mkdir -p /etc/doas.d
 if [ ! -f /etc/doas.d/doas.conf ]; then
     echo "permit persist :wheel" > /etc/doas.d/doas.conf
