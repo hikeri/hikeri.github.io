@@ -97,7 +97,8 @@ ok "репозитории готовы"
 
 # --------------------------------------------------- 2. базовая система -----
 step "2. Базовые компоненты: D-Bus, eudev, seatd, doas"
-apk add dbus seatd doas
+# dbus-x11 нужен для dbus-launch (сам dbus-run-session уже в пакете dbus)
+apk add dbus dbus-x11 seatd doas
 if command -v setup-devd >/dev/null 2>&1; then
     setup-devd udev   # ставит eudev и включает udev-сервисы в sysinit
 else
@@ -119,12 +120,15 @@ ok "графика готова"
 
 # --------------------------------------------------- 4. sway ---------------
 step "4. Sway и рабочее окружение"
-apk add sway swaylock swayidle swaybg xwayland \
-    foot waybar wofi \
+# Набор пакетов выровнен с официальным setup-desktop sway:
+# i3status и wmenu вместо waybar/wofi (стабильнее на Alpine/musl).
+# waybar и wofi при желании ставятся отдельно: apk add waybar wofi
+apk add sway swaylock swaylockd swayidle swaybg xwayland \
+    foot wmenu i3status \
     grim slurp wl-clipboard brightnessctl \
     font-dejavu font-awesome \
     xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk \
-    polkit polkit-gnome
+    polkit polkit-gnome util-linux-login
 ok "sway и комплектующие установлены"
 
 # --------------------------------------------------- 5. pipewire ------------
@@ -225,14 +229,23 @@ ok "doas настроен"
 
 # --------------------------------------------------- 14. user-сервисы ------
 step "14. Пользовательские сервисы OpenRC: pipewire, wireplumber, pipewire-pulse"
-# Начиная с Alpine 3.22 PipeWire запускается как user-сервис OpenRC
-# в runlevel "wayland" (на старых версиях он назывался gui, а до 3.22
-# PipeWire запускали скриптом /usr/libexec/pipewire-launcher).
-# Проверка после запуска sway: rc-status -Ur
+# Начиная с Alpine 3.22 PipeWire запускается как user-сервис OpenRC.
+# ВАЖНО: каталог runlevel должен существовать ДО rc-update,
+# иначе сервисы не добавятся. Команды выполняются от имени пользователя
+# без doas (иначе ошибка "XDG_RUNTIME_DIR unset").
+# Проверка после запуска sway: rc-status -Ur (runlevel должен быть wayland)
+mkdir -p "$USER_HOME/.config/rc/runlevels/wayland"
+RC_CONF="$USER_HOME/.config/rc/rc.conf"
+if [ ! -f "$RC_CONF" ]; then
+    printf 'rc_env_allow="WAYLAND_DISPLAY"\n' > "$RC_CONF"
+elif ! grep -q '^rc_env_allow' "$RC_CONF"; then
+    printf 'rc_env_allow="WAYLAND_DISPLAY"\n' >> "$RC_CONF"
+fi
+chown -R "$TARGET_USER:$TARGET_USER" "$USER_HOME/.config/rc"
 su - "$TARGET_USER" -c '
-    rc-update -U add pipewire wayland 2>/dev/null || true
-    rc-update -U add wireplumber wayland 2>/dev/null || true
-    rc-update -U add pipewire-pulse wayland 2>/dev/null || true
+    rc-update -U add pipewire wayland
+    rc-update -U add wireplumber wayland
+    rc-update -U add pipewire-pulse wayland
 '
 ok "user-сервисы pipewire включены (запустятся вместе со sway)"
 
@@ -252,7 +265,7 @@ cat > "$SWAY_CONF" <<'EOF'
 
 set $mod Mod4
 set $term foot
-set $menu wofi --show drun | xargs swaymsg exec --
+set $menu wmenu-run
 set $lock swaylock -f -c 000000
 
 ### Клавиатура
@@ -284,9 +297,12 @@ exec swayidle -w \
     before-sleep '$lock'
 
 ### Строка состояния
+# i3status: официально поддерживаемый вариант для sway на Alpine.
+# Если предпочитаете waybar (может падать на musl), замените блок на:
+#   bar { position top; swaybar_command waybar }
 bar {
     position top
-    swaybar_command waybar
+    status_command i3status
 }
 
 ### Горячие клавиши
@@ -369,6 +385,8 @@ ok "обёртка sway-session создана"
 
 # --------------------------------------------------- 17. запуск сервисов ---
 step "17. Запуск сервисов прямо сейчас"
+# официальный setup-desktop убирает acpid на десктопе
+rc-update del acpid 2>/dev/null || true
 for svc in dbus seatd bluetooth firewalld; do
     rc-service "$svc" start >/dev/null 2>&1 \
         || warn "не удалось запустить $svc сейчас, проверьте после перезагрузки"
