@@ -2,7 +2,7 @@
 # =============================================================================
 # Alpine Linux: Sway + waybar (трей, taskbar, питание, хоткеи) + Bluetooth +
 # PipeWire + Flatpak + doas + user "user". Только OpenRC, без systemd/elogind.
-# Запускать от root:  # sh setup-sway.sh
+# Запускать от root на свежей установке:  # sh setup-sway.sh
 # =============================================================================
 set -eu
 
@@ -50,11 +50,11 @@ for g in wheel seat video audio input netdev lp disk storage bluetooth pipewire;
     addgroup "$USER_NAME" "$g" 2>/dev/null || true
 done
 
-echo "==> 5. doas (nopass на любые команды root — покрывает powerctl/poweroff/reboot)"
+echo "==> 5. doas (nopass на любые команды root: powerctl, poweroff, reboot...)"
 cat > /etc/doas.conf <<EOF
 permit nopass $USER_NAME as root
 EOF
-chown root\:root /etc/doas.conf
+chown root:root /etc/doas.conf
 chmod 0600 /etc/doas.conf
 
 echo "==> 6. Модули ядра btusb/uhid"
@@ -89,10 +89,11 @@ sed -i '/^bar {/,/^}/ s/^/#/' "$UHOME/.config/sway/config"
 cat >> "$UHOME/.config/sway/config" <<'EOF'
 
 # --- наш бар и автозапуск ---
+set $mod Mod4                            # Super/Windows; фикс "mod parameter not set"
 exec waybar
-exec --no-startup-id blueman-applet          # иконка Bluetooth в трее
+exec --no-startup-id blueman-applet      # иконка Bluetooth в трее
 exec dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP SWAYSOCK I3SOCK XCURSOR_SIZE XCURSOR_THEME
-exec openrc -U gui                           # user-сервисы PipeWire
+exec openrc -U gui                       # user-сервисы PipeWire
 
 # блокировка экрана по таймауту
 exec swayidle -w timeout 600 'swaylock -f' before-sleep 'swaylock -f'
@@ -136,30 +137,30 @@ window#waybar { background: #222; color: #eee; }
 #taskbar button { padding: 0 8px; }
 #taskbar button.active { background: #285577; }
 #custom-hotkeys, #custom-power, #tray, #pulseaudio, #clock { padding: 0 10px; }
-#custom-hotkeys\:hover, #custom-power\:hover { background: #444; }
+#custom-hotkeys:hover, #custom-power:hover { background: #444; }
 EOF
 
 echo "==> 10. Скрипт меню питания (кнопка power в баре / $mod+Shift+p)"
 cat > "$UHOME/.local/bin/power-menu" <<'EOF'
 #!/bin/sh
-chosen=$(printf '%s\\n' "Выключить" "Перезагрузить" "Сон (suspend)" "Гибернация" \
+chosen=$(printf '%s\n' "Выключить" "Перезагрузить" "Сон (suspend)" "Гибернация" \
     "Заблокировать экран" "Выйти из sway" | wmenu -p "Питание:" -i)
 case "$chosen" in
-    "Выключить")          doas /sbin/poweroff ;;
-    "Перезагрузить")      doas /sbin/reboot ;;
-    "Сон (suspend)")      doas /usr/bin/powerctl mem ;;
-    "Гибернация")         doas /usr/bin/powerctl disk ;;
+    "Выключить")           doas /sbin/poweroff ;;
+    "Перезагрузить")       doas /sbin/reboot ;;
+    "Сон (suspend)")       doas /usr/bin/powerctl mem ;;
+    "Гибернация")          doas /usr/bin/powerctl disk ;;
     "Заблокировать экран") swaylock -f ;;
-    "Выйти из sway")      swaymsg exit ;;
+    "Выйти из sway")       swaymsg exit ;;
 esac
 EOF
 
-echo "==> 11. Скрипт списка всех хоткеев (кнопка hotkeys в трее / $mod+?)"
+echo "==> 11. Скрипт списка всех хоткеев (кнопка hotkeys рядом с треем / $mod+?)"
 cat > "$UHOME/.local/bin/show-hotkeys" <<'EOF'
 #!/bin/sh
-grep -E '^[[\:space:]]*bindsym' "$HOME/.config/sway/config" \
-  | sed -e 's/^[[\:space:]]*bindsym[[\:space:]]*//' \
-        -e 's/[[\:space:]]\\{1,\\}exec[[\:space:]]\\{1,\\}/  ->  /' \
+grep -E '^[[:space:]]*bindsym' "$HOME/.config/sway/config" \
+  | sed -e 's/^[[:space:]]*bindsym[[:space:]]*//' \
+        -e 's/[[:space:]]\{1,\}exec[[:space:]]\{1,\}/  ->  /' \
   | wmenu -p "Hotkeys:" -l 25
 EOF
 chmod +x "$UHOME/.local/bin/power-menu" "$UHOME/.local/bin/show-hotkeys"
