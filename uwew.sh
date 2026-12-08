@@ -1,133 +1,127 @@
 #!/bin/sh
-# Alpine Linux: Sway + Bluetooth + PipeWire + Flatpak + doas, без systemd/PAM
-# Использование: sudo sh alpine-desktop.sh [имя_пользователя]
-
+# =============================================================================
+# Alpine Linux: Sway + Bluetooth + PipeWire + Flatpak + doas + user "user"
+# Только OpenRC. Без systemd/elogind (используется seatd).
+# Запускать от root на свежей установке Alpine:  # sh setup-sway.sh
+# =============================================================================
 set -eu
 
-if [ "$(id -u)" -ne 0 ]; then
-    echo "Ошибка: запустите скрипт от root" >&2
-    exit 1
+USER_NAME="user"
+# Пароль можно задать здесь или оставить пустым — тогда скрипт спросит:
+USER_PASSWORD="${USER_PASSWORD:-}"
+
+[ "$(id -u)" -eq 0 ] || { echo "ОШИБКА: запускай от root"; exit 1; }
+
+echo "==> 1. Подключаем репозиторий community"
+if ! grep -q '/community' /etc/apk/repositories; then
+    sed -i -e 's|^\(https\?://[^ ]*/alpine/[^/]*\)/main$|\1/main\n\1/community|' \
+        /etc/apk/repositories
+    grep -q '/community' /etc/apk/repositories || \
+        echo "https://dl-cdn.alpinelinux.org/alpine/latest-stable/community" \
+        >> /etc/apk/repositories
 fi
-
-USER_NAME="${1:-user}"
-USER_HOME="/home/$USER_NAME"
-
-echo "==> Репозитории"
-sed -i 's|^#\(\s*.*/community\)$|\1|' /etc/apk/repositories
 apk update
 
-echo "==> Установка пакетов"
+echo "==> 2. Устанавливаем пакеты"
+# sway + базовый набор; seatd (НЕ elogind); dbus; polkit (НЕ polkit-elogind);
+# eudev; bluez; pipewire + wireplumber; flatpak; doas; mkrundir (XDG_RUNTIME_DIR
+# без PAM/elogind); xdg-порталы для screenshare в sway
 apk add \
-    sway \
-    seatd seatd-openrc \
-    bluez bluez-openrc bluez-alsa \
-    pipewire pipewire-pulse pipewire-alsa wireplumber \
-    flatpak \
-    doas \
-    dbus dbus-openrc \
+    sway xwayland wmenu swaylock swaylockd swaybg swayidle grim wl-clipboard \
+    i3status font-dejavu \
+    seatd dbus dbus-x11 polkit \
+    eudev udev-init-scripts \
+    bluez bluez-openrc \
+    pipewire pipewire-pulse pipewire-alsa pipewire-spa-bluez wireplumber \
+    flatpak doas mkrundir \
+    xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk \
     xdg-user-dirs
+# Для Bluetooth-адаптеров может понадобиться прошивка:
+# apk add linux-firmware
 
-echo "==> Пользователь $USER_NAME"
+echo "==> 3. Создаём пользователя '$USER_NAME'"
 if ! id "$USER_NAME" >/dev/null 2>&1; then
     adduser -D -s /bin/ash "$USER_NAME"
 fi
-for g in video audio input wheel bluetooth netdev seat; do
+if [ -n "$USER_PASSWORD" ]; then
+    echo "$USER_NAME:$USER_PASSWORD" | chpasswd
+else
+    passwd "$USER_NAME"
+fi
+
+echo "==> 4. Группы пользователя"
+# wheel — для doas; seat — доступ к устройствам через seatd;
+# lp — bluetooth (по вики); video/audio/input — периферия; pipewire — RT-приоритеты
+for g in wheel seat video audio input netdev lp disk storage bluetooth pipewire; do
     addgroup "$USER_NAME" "$g" 2>/dev/null || true
 done
-echo "Задайте пароль: passwd $USER_NAME"
 
-echo "==> doas"
-printf 'permit %s\n' "$USER_NAME" > /etc/doas.conf
-chmod 0400 /etc/doas.conf
-
-echo "==> XDG_RUNTIME_DIR: каталог при загрузке + переменная для всех шеллов"
-# 1. /run — tmpfs, поэтому /run/user/<uid> создаём на каждом старте через OpenRC local
-install -d /etc/local.d
-cat > /etc/local.d/xdg-runtime.start <<EOF
-#!/bin/sh
-uid=\$(id -u "$USER_NAME")
-mkdir -p "/run/user/\$uid"
-chown "$USER_NAME:$USER_NAME" "/run/user/\$uid"
-chmod 0700 "/run/user/\$uid"
+echo "==> 5. Настраиваем doas"
+cat > /etc/doas.conf <<EOF
+permit nopass $USER_NAME as root
 EOF
-chmod +x /etc/local.d/xdg-runtime.start
-rc-update add local default
+chown root:root /etc/doas.conf
+chmod 0600 /etc/doas.conf
 
-# 2. переменная для любого login shell любого пользователя (/etc/profile читает /etc/profile.d)
-cat > /etc/profile.d/xdg-runtime.sh <<'EOF'
-if [ -z "${XDG_RUNTIME_DIR}" ]; then
-    export XDG_RUNTIME_DIR=/run/user/$(id -u)
-fi
-EOF
-chmod 0644 /etc/profile.d/xdg-runtime.sh
+echo "==> 6. Модули ядра (btusb, uhid) на автозагрузку"
+echo "btusb" > /etc/modules-load.d/btusb.conf
+echo "uhid"  > /etc/modules-load.d/uhid.conf
 
-echo "==> Сервисы OpenRC"
+echo "==> 7. System-сервисы OpenRC (start at boot)"
+rc-update add udev sysinit
+rc-update add udev-trigger sysinit
+rc-update add udev-settle sysinit
+rc-update add udev-postmount default
 rc-update add dbus default
+rc-update add polkit default
 rc-update add seatd default
-rc-update add bluetoothd default
+rc-update add bluetooth default
+
+rc-service udev start
+rc-service udev-trigger start
+rc-service udev-settle start
+rc-service udev-postmount start
 rc-service dbus start
+rc-service polkit start
 rc-service seatd start
-rc-service bluetoothd start
+rc-service bluetooth start
 
-echo "==> Flatpak: Flathub"
-flatpak remote-add --if-not-exists flathub \
-    https://dl.flathub.org/repo/flathub.flatpakrepo
+UHOME="/home/$USER_NAME"
 
-echo "==> Автозапуск Sway"
-# враппер с защитой: XDG_RUNTIME_DIR выставится, даже если шелл его не дал
-install -d -o "$USER_NAME" -g "$USER_NAME" "$USER_HOME/bin"
-cat > "$USER_HOME/bin/startsway" <<'EOF'
-#!/bin/sh
-if [ -z "${XDG_RUNTIME_DIR}" ]; then
-    export XDG_RUNTIME_DIR=/run/user/$(id -u)
-fi
-if ! [ -d "${XDG_RUNTIME_DIR}" ]; then
-    mkdir -p "${XDG_RUNTIME_DIR}" 2>/dev/null || {
-        export XDG_RUNTIME_DIR=/tmp/xdg-"$(id -u)"
-        mkdir -p "${XDG_RUNTIME_DIR}"
-    }
-    chmod 0700 "${XDG_RUNTIME_DIR}" 2>/dev/null || true
-fi
-export XDG_SESSION_TYPE=wayland
-export XDG_SESSION_DESKTOP=sway
+echo "==> 8. Конфиг sway"
+mkdir -p "$UHOME/.config/sway"
+cp /etc/sway/config "$UHOME/.config/sway/config"
+cat >> "$UHOME/.config/sway/config" <<'EOF'
+
+# D-Bus переменные для порталов и screenshare
+exec dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP SWAYSOCK I3SOCK XCURSOR_SIZE XCURSOR_THEME
+# User-сервисы OpenRC (PipeWire и др.) в gui runlevel
+exec openrc -U gui
+EOF
+
+echo "==> 9. Профиль пользователя (XDG_RUNTIME_DIR через mkrundir, автостарт sway на tty1)"
+cat > "$UHOME/.profile" <<'EOF'
+export XDG_RUNTIME_DIR="$(mkrundir)"
 export XDG_CURRENT_DESKTOP=sway
 export MOZ_ENABLE_WAYLAND=1
 export QT_QPA_PLATFORM=wayland
 export SDL_VIDEODRIVER=wayland
 export _JAVA_AWT_WM_NONREPARENTING=1
-exec dbus-run-session sway "$@"
-EOF
-chmod +x "$USER_HOME/bin/startsway"
-chown -R "$USER_NAME:$USER_NAME" "$USER_HOME/bin"
 
-cat > "$USER_HOME/.profile" <<'EOF'
-if [ -z "$WAYLAND_DISPLAY" ] && [ -z "$DISPLAY" ] && [ "$(tty)" = "/dev/tty1" ]; then
-    exec "$HOME/bin/startsway"
+# Автозапуск sway при логине на первой консоли
+if [ -z "$WAYLAND_DISPLAY" ] && [ "$(tty)" = "/dev/tty1" ]; then
+    exec dbus-run-session -- sway
 fi
 EOF
-chown "$USER_NAME:$USER_NAME" "$USER_HOME/.profile"
 
-echo "==> Конфиг Sway"
-install -d -o "$USER_NAME" -g "$USER_NAME" "$USER_HOME/.config/sway"
-cp /etc/sway/config "$USER_HOME/.config/sway/config"
-chown -R "$USER_NAME:$USER_NAME" "$USER_HOME/.config/sway"
+echo "==> 10. User-сервисы PipeWire и Flatpak (от имени пользователя)"
+su -l "$USER_NAME" -c 'rc-update -U add pipewire gui;        rc-update -U add pipewire wayland'
+su -l "$USER_NAME" -c 'rc-update -U add wireplumber gui;     rc-update -U add wireplumber wayland'
+su -l "$USER_NAME" -c 'rc-update -U add pipewire-pulse gui;  rc-update -U add pipewire-pulse wayland'
+su -l "$USER_NAME" -c 'flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo'
+su -l "$USER_NAME" -c 'xdg-user-dirs-update'
 
-cat >> "$USER_HOME/.config/sway/config" <<'EOF'
+chown -R "$USER_NAME:$USER_NAME" "$UHOME"
 
-# D-Bus session environment (обязательно при dbus-run-session)
-exec dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP=sway SWAYSOCK I3SOCK XCURSOR_SIZE XCURSOR_THEME
-
-# PipeWire как пользовательские сервисы OpenRC (runlevel gui)
-exec openrc -U gui
-EOF
-chown "$USER_NAME:$USER_NAME" "$USER_HOME/.config/sway/config"
-
-su - "$USER_NAME" -c 'rc-update add pipewire gui -U'
-su - "$USER_NAME" -c 'rc-update add pipewire-pulse gui -U'
-su - "$USER_NAME" -c 'rc-update add wireplumber gui -U'
-
-echo "==> XDG-директории"
-su - "$USER_NAME" -c 'xdg-user-dirs-update' || true
-
-echo
-echo "Готово! Перезагрузите систему и войдите как $USER_NAME на tty1."
+echo "==> Готово. Перезагрузись:  # reboot"
+echo "    После загрузки войди как '$USER_NAME' на tty1 — sway запустится автоматически."
